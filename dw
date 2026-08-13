@@ -1,0 +1,777 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local me = Players.LocalPlayer
+local camera = Workspace.CurrentCamera
+
+-- Orbit Variables
+local target = nil
+local orbiting = false
+local isTweening = false
+local orbitConn = nil
+local currentTween = nil
+local speed = 8
+local radius = 4
+local baseHeight = 2.5
+local TWEEN_SPEED_STUDS_PER_SEC = 100
+
+-- Fly Variables
+local flying = false
+local flyConn = nil
+local flySpeed = 50
+local originalGravity = Workspace.Gravity
+
+-- Yusuf Mode Variables
+local yusufActive = false
+local yusufConn = nil
+local NORMAL_SPEED = 16
+local YUSUF_SPEED = 50
+
+-- Spectate Variables
+local spectating = false
+
+-- ESP & Tracer Variables
+local espHighlight = nil
+local tracerBeam = nil
+local tracerAttachment0 = nil
+local tracerAttachment1 = nil
+
+-- Anti-Cheat Bypass / Noclip Variables
+local antiCheatBypassActive = false  
+local bypassConnection = nil
+
+local function enableAntiCheatBypass()  
+    if bypassConnection then  
+        bypassConnection:Disconnect()  
+    end  
+      
+    bypassConnection = RunService.Stepped:Connect(function()  
+        if not me.Character or (not flying and not orbiting) then return end  
+          
+        for _, part in pairs(me.Character:GetDescendants()) do  
+            if part:IsA("BasePart") then  
+                part.CanCollide = false  
+            end  
+        end  
+    end)  
+      
+    antiCheatBypassActive = true  
+end
+
+local function disableAntiCheatBypass()  
+    if bypassConnection then  
+        bypassConnection:Disconnect()  
+        bypassConnection = nil  
+    end  
+      
+    if me.Character then  
+        for _, part in pairs(me.Character:GetDescendants()) do  
+            if part:IsA("BasePart") then  
+                part.CanCollide = true  
+            end  
+        end  
+    end  
+      
+    antiCheatBypassActive = false  
+end
+
+local function startNoclip()  
+    enableAntiCheatBypass()  
+end
+
+local function stopNoclip()  
+    disableAntiCheatBypass()  
+end  
+
+-- HELPER: RESTORE CHARACTER PHYSICS
+local function resetCharacterPhysics()
+    if not me.Character then return end
+    local root = me.Character:FindFirstChild("HumanoidRootPart")
+    local humanoid = me.Character:FindFirstChildOfClass("Humanoid")
+
+    Workspace.Gravity = originalGravity
+
+    if humanoid then
+        humanoid.PlatformStand = false
+    end
+
+    if root then
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+    end
+end
+
+-- ESP & TRACER FUNCTIONS
+local function clearESP()
+    if espHighlight then
+        espHighlight:Destroy()
+        espHighlight = nil
+    end
+    if tracerBeam then
+        tracerBeam:Destroy()
+        tracerBeam = nil
+    end
+    if tracerAttachment0 then
+        tracerAttachment0:Destroy()
+        tracerAttachment0 = nil
+    end
+    if tracerAttachment1 then
+        tracerAttachment1:Destroy()
+        tracerAttachment1 = nil
+    end
+end
+
+local function updateESP()
+    clearESP()
+
+    if not target or not target.Character then return end
+    local targetChar = target.Character
+    local myChar = me.Character
+
+    espHighlight = Instance.new("Highlight")
+    espHighlight.Name = "TargetESP"
+    espHighlight.Adornee = targetChar
+    espHighlight.FillColor = Color3.fromRGB(255, 0, 50)
+    espHighlight.FillTransparency = 0.5
+    espHighlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+    espHighlight.OutlineTransparency = 0
+    espHighlight.Parent = targetChar
+
+    if myChar and myChar:FindFirstChild("HumanoidRootPart") and targetChar:FindFirstChild("HumanoidRootPart") then
+        local myRoot = myChar.HumanoidRootPart
+        local enemyRoot = targetChar.HumanoidRootPart
+
+        tracerAttachment0 = Instance.new("Attachment")
+        tracerAttachment0.Parent = myRoot
+
+        tracerAttachment1 = Instance.new("Attachment")
+        tracerAttachment1.Parent = enemyRoot
+
+        tracerBeam = Instance.new("Beam")
+        tracerBeam.Name = "TargetTracer"
+        tracerBeam.Attachment0 = tracerAttachment0
+        tracerBeam.Attachment1 = tracerAttachment1
+        tracerBeam.Color = ColorSequence.new(Color3.fromRGB(255, 0, 80))
+        tracerBeam.Width0 = 0.15
+        tracerBeam.Width1 = 0.15
+        tracerBeam.FaceCamera = true
+        tracerBeam.Parent = myRoot
+    end
+end
+
+-- Create GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "OrbitFlyGUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = me:WaitForChild("PlayerGui")
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Name = "MainFrame"
+mainFrame.Size = UDim2.new(0, 300, 0, 635)
+mainFrame.Position = UDim2.new(0.5, -150, 0.35, -315)
+mainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 8)
+corner.Parent = mainFrame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 40)
+title.BackgroundTransparency = 1
+title.Text = "⚡ ORBIT, FLY & SPECTATE"
+title.TextColor3 = Color3.fromRGB(255, 255, 255)
+title.TextSize = 18
+title.Font = Enum.Font.SourceSansBold
+title.Parent = mainFrame
+
+-- PLAYER SEARCH BAR
+local searchBox = Instance.new("TextBox")
+searchBox.Name = "SearchBox"
+searchBox.Size = UDim2.new(0.9, 0, 0, 30)
+searchBox.Position = UDim2.new(0.05, 0, 0, 40)
+searchBox.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+searchBox.BorderSizePixel = 0
+searchBox.PlaceholderText = "Search username..."
+searchBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 150)
+searchBox.Text = ""
+searchBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+searchBox.TextSize = 14
+searchBox.Font = Enum.Font.SourceSans
+searchBox.ClearTextOnFocus = false
+searchBox.Parent = mainFrame
+
+local searchCorner = Instance.new("UICorner")
+searchCorner.CornerRadius = UDim.new(0, 6)
+searchCorner.Parent = searchBox
+
+local scrollList = Instance.new("ScrollingFrame")
+scrollList.Size = UDim2.new(0.9, 0, 0, 130)
+scrollList.Position = UDim2.new(0.05, 0, 0, 75)
+scrollList.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+scrollList.BorderSizePixel = 0
+scrollList.CanvasSize = UDim2.new(0, 0, 0, 0)
+scrollList.ScrollBarThickness = 6
+scrollList.Parent = mainFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Parent = scrollList
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Padding = UDim.new(0, 4)
+
+local selectedLabel = Instance.new("TextLabel")
+selectedLabel.Size = UDim2.new(0.9, 0, 0, 25)
+selectedLabel.Position = UDim2.new(0.05, 0, 0, 210)
+selectedLabel.BackgroundTransparency = 1
+selectedLabel.Text = "Selected: None"
+selectedLabel.TextColor3 = Color3.fromRGB(200, 200, 200)
+selectedLabel.TextSize = 15
+selectedLabel.Font = Enum.Font.SourceSans
+selectedLabel.Parent = mainFrame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0.9, 0, 0, 35)
+toggleBtn.Position = UDim2.new(0.05, 0, 0, 237)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+toggleBtn.Text = "Start Orbit"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.TextSize = 17
+toggleBtn.Font = Enum.Font.SourceSansBold
+toggleBtn.Parent = mainFrame
+
+local toggleCorner = Instance.new("UICorner")
+toggleCorner.CornerRadius = UDim.new(0, 6)
+toggleCorner.Parent = toggleBtn
+
+local spectateBtn = Instance.new("TextButton")
+spectateBtn.Size = UDim2.new(0.9, 0, 0, 35)
+spectateBtn.Position = UDim2.new(0.05, 0, 0, 277)
+spectateBtn.BackgroundColor3 = Color3.fromRGB(255, 140, 0)
+spectateBtn.Text = "Spectate Target (V)"
+spectateBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+spectateBtn.TextSize = 17
+spectateBtn.Font = Enum.Font.SourceSansBold
+spectateBtn.Parent = mainFrame
+
+local spectateCorner = Instance.new("UICorner")
+spectateCorner.CornerRadius = UDim.new(0, 6)
+spectateCorner.Parent = spectateBtn
+
+local flyBtn = Instance.new("TextButton")
+flyBtn.Size = UDim2.new(0.9, 0, 0, 35)
+flyBtn.Position = UDim2.new(0.05, 0, 0, 317)
+flyBtn.BackgroundColor3 = Color3.fromRGB(120, 0, 255)
+flyBtn.Text = "Toggle Fly (Z)"
+flyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+flyBtn.TextSize = 17
+flyBtn.Font = Enum.Font.SourceSansBold
+flyBtn.Parent = mainFrame
+
+local flyCorner = Instance.new("UICorner")
+flyCorner.CornerRadius = UDim.new(0, 6)
+flyCorner.Parent = flyBtn
+
+-- YUSUF BUTTON
+local yusufBtn = Instance.new("TextButton")
+yusufBtn.Name = "YusufBtn"
+yusufBtn.Size = UDim2.new(0.9, 0, 0, 35)
+yusufBtn.Position = UDim2.new(0.05, 0, 0, 357)
+yusufBtn.BackgroundColor3 = Color3.fromRGB(0, 200, 100)
+yusufBtn.Text = "Yusuf Mode: OFF (Y)"
+yusufBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+yusufBtn.TextSize = 17
+yusufBtn.Font = Enum.Font.SourceSansBold
+yusufBtn.Parent = mainFrame
+
+local yusufCorner = Instance.new("UICorner")
+yusufCorner.CornerRadius = UDim.new(0, 6)
+yusufCorner.Parent = yusufBtn
+
+local speedFrame = Instance.new("Frame")
+speedFrame.Size = UDim2.new(0.9, 0, 0, 30)
+speedFrame.Position = UDim2.new(0.05, 0, 0, 397)
+speedFrame.BackgroundTransparency = 1
+speedFrame.Parent = mainFrame
+
+local speedLabel = Instance.new("TextLabel")
+speedLabel.Size = UDim2.new(0.5, 0, 1, 0)
+speedLabel.BackgroundTransparency = 1
+speedLabel.Text = "Orbit Spd: 8"
+speedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+speedLabel.TextSize = 15
+speedLabel.Font = Enum.Font.SourceSans
+speedLabel.Parent = speedFrame
+
+local speedDown = Instance.new("TextButton")
+speedDown.Size = UDim2.new(0.2, 0, 1, 0)
+speedDown.Position = UDim2.new(0.55, 0, 0, 0)
+speedDown.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+speedDown.Text = "-"
+speedDown.TextColor3 = Color3.fromRGB(255, 255, 255)
+speedDown.TextSize = 18
+speedDown.Font = Enum.Font.SourceSansBold
+speedDown.Parent = speedFrame
+
+local speedUp = Instance.new("TextButton")
+speedUp.Size = UDim2.new(0.2, 0, 1, 0)
+speedUp.Position = UDim2.new(0.78, 0, 0, 0)
+speedUp.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+speedUp.Text = "+"
+speedUp.TextColor3 = Color3.fromRGB(255, 255, 255)
+speedUp.TextSize = 18
+speedUp.Font = Enum.Font.SourceSansBold
+speedUp.Parent = speedFrame
+
+local flySpeedFrame = Instance.new("Frame")
+flySpeedFrame.Size = UDim2.new(0.9, 0, 0, 30)
+flySpeedFrame.Position = UDim2.new(0.05, 0, 0, 432)
+flySpeedFrame.BackgroundTransparency = 1
+flySpeedFrame.Parent = mainFrame
+
+local flySpeedLabel = Instance.new("TextLabel")
+flySpeedLabel.Size = UDim2.new(0.5, 0, 1, 0)
+flySpeedLabel.BackgroundTransparency = 1
+flySpeedLabel.Text = "Fly Spd: 50"
+flySpeedLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+flySpeedLabel.TextSize = 15
+flySpeedLabel.Font = Enum.Font.SourceSans
+flySpeedLabel.Parent = flySpeedFrame
+
+local flySpeedDown = Instance.new("TextButton")
+flySpeedDown.Size = UDim2.new(0.2, 0, 1, 0)
+flySpeedDown.Position = UDim2.new(0.55, 0, 0, 0)
+flySpeedDown.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+flySpeedDown.Text = "-"
+flySpeedDown.TextColor3 = Color3.fromRGB(255, 255, 255)
+flySpeedDown.TextSize = 18
+flySpeedDown.Font = Enum.Font.SourceSansBold
+flySpeedDown.Parent = flySpeedFrame
+
+local flySpeedUp = Instance.new("TextButton")
+flySpeedUp.Size = UDim2.new(0.2, 0, 1, 0)
+flySpeedUp.Position = UDim2.new(0.78, 0, 0, 0)
+flySpeedUp.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+flySpeedUp.Text = "+"
+flySpeedUp.TextColor3 = Color3.fromRGB(255, 255, 255)
+flySpeedUp.TextSize = 18
+flySpeedUp.Font = Enum.Font.SourceSansBold
+flySpeedUp.Parent = flySpeedFrame
+
+local keyInfo = Instance.new("TextLabel")
+keyInfo.Size = UDim2.new(0.9, 0, 0, 150)
+keyInfo.Position = UDim2.new(0.05, 0, 0, 470)
+keyInfo.BackgroundTransparency = 1
+keyInfo.Text = "Orbit: T (Toggle) | H (Stop) | B/N (Speed)\nFly: Z (Toggle) | J/K (Speed)\nYusuf Mode: Y (Toggle)\nSpectate: V (Toggle)\nFly Controls: WASD (Camera Directed)"
+keyInfo.TextColor3 = Color3.fromRGB(150, 150, 150)
+keyInfo.TextSize = 12
+keyInfo.Font = Enum.Font.SourceSans
+keyInfo.TextWrapped = true
+keyInfo.Parent = mainFrame
+
+-- FORCED YUSUF MODE FUNCTIONALITY
+local function stopYusuf()
+    if yusufConn then
+        yusufConn:Disconnect()
+        yusufConn = nil
+    end
+
+    yusufActive = false
+    yusufBtn.Text = "Yusuf Mode: OFF (Y)"
+    yusufBtn.BackgroundColor3 = Color3.fromRGB(0, 200, 100)
+
+    if me.Character then
+        local humanoid = me.Character:FindFirstChildOfClass("Humanoid")
+        if humanoid then
+            humanoid.WalkSpeed = NORMAL_SPEED
+        end
+    end
+end
+
+local function startYusuf()
+    yusufActive = true
+    yusufBtn.Text = "Yusuf Mode: ON (Y)"
+    yusufBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+
+    -- Force WalkSpeed every frame so game scripts cannot reset it
+    yusufConn = RunService.PreRender:Connect(function()
+        if not yusufActive then return end
+        
+        if me.Character then
+            local humanoid = me.Character:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                humanoid.WalkSpeed = YUSUF_SPEED
+            end
+        end
+    end)
+end
+
+local function toggleYusuf()
+    if yusufActive then
+        stopYusuf()
+    else
+        startYusuf()
+    end
+end
+
+-- SPECTATE FUNCTIONS
+local function stopSpectate()
+    spectating = false
+    spectateBtn.Text = "Spectate Target (V)"
+    spectateBtn.BackgroundColor3 = Color3.fromRGB(255, 140, 0)
+
+    if me.Character and me.Character:FindFirstChildOfClass("Humanoid") then
+        camera.CameraSubject = me.Character:FindFirstChildOfClass("Humanoid")
+    end
+end
+
+local function startSpectate()
+    if not target or not target.Character then
+        print("❌ No player selected!")
+        return
+    end
+
+    local targetHum = target.Character:FindFirstChildOfClass("Humanoid")
+    if not targetHum then return end
+
+    spectating = true
+    spectateBtn.Text = "Stop Spectate (V)"
+    spectateBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+
+    camera.CameraSubject = targetHum
+end
+
+local function toggleSpectate()
+    if spectating then
+        stopSpectate()
+    else
+        startSpectate()
+    end
+end
+
+-- STOP FUNCTIONS
+local function stopOrbit()
+    if orbitConn then
+        orbitConn:Disconnect()
+        orbitConn = nil
+    end
+    if currentTween then
+        currentTween:Cancel()
+        currentTween = nil
+    end
+    
+    orbiting = false
+    isTweening = false
+    toggleBtn.Text = "Start Orbit"
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(0, 170, 255)
+
+    resetCharacterPhysics()
+
+    if not flying then
+        stopNoclip()
+    end
+end
+
+local function stopFly()
+    if flyConn then
+        flyConn:Disconnect()
+        flyConn = nil
+    end
+
+    flying = false
+    flyBtn.Text = "Toggle Fly (Z)"
+    flyBtn.BackgroundColor3 = Color3.fromRGB(120, 0, 255)
+    
+    resetCharacterPhysics()
+    
+    if not orbiting then
+        stopNoclip()
+    end
+end
+
+local function startFly()
+    if orbiting then stopOrbit() end
+    
+    if not me.Character then return end
+    local root = me.Character:FindFirstChild("HumanoidRootPart")
+    local humanoid = me.Character:FindFirstChildOfClass("Humanoid")
+    if not root or not humanoid then return end
+
+    flying = true
+    flyBtn.Text = "Stop Fly (Z)"
+    flyBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+    
+    startNoclip()
+
+    originalGravity = Workspace.Gravity
+    Workspace.Gravity = 0
+
+    local targetCFrame = root.CFrame
+
+    flyConn = RunService.RenderStepped:Connect(function(dt)
+        if not flying or not me.Character then return end
+        local hrp = me.Character:FindFirstChild("HumanoidRootPart")
+        local hum = me.Character:FindFirstChildOfClass("Humanoid")
+        if not hrp or not hum then return end
+
+        hum.PlatformStand = true
+
+        local moveDir = Vector3.zero
+        local camCFrame = camera.CFrame
+        local look = camCFrame.LookVector
+        local right = camCFrame.RightVector
+
+        if UIS:IsKeyDown(Enum.KeyCode.W) then
+            moveDir = moveDir + look
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.S) then
+            moveDir = moveDir - look
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.A) then
+            moveDir = moveDir - right
+        end
+        if UIS:IsKeyDown(Enum.KeyCode.D) then
+            moveDir = moveDir + right
+        end
+
+        if moveDir.Magnitude > 0 then
+            moveDir = moveDir.Unit
+            local newPosition = targetCFrame.Position + (moveDir * flySpeed * dt)
+            targetCFrame = CFrame.new(newPosition, newPosition + look)
+        else
+            targetCFrame = CFrame.new(targetCFrame.Position, targetCFrame.Position + look)
+        end
+        
+        hrp.CFrame = targetCFrame
+        hrp.AssemblyLinearVelocity = Vector3.zero
+        hrp.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+
+local function toggleFly()
+    if flying then
+        stopFly()
+    else
+        startFly()
+    end
+end
+
+-- ORBIT WITH NETWORK RE-SYNC
+local function startOrbit()
+    if flying then stopFly() end
+    
+    if not target then
+        print("❌ No player selected!")
+        return
+    end
+
+    if not me.Character or not target.Character then return end
+    local myRoot = me.Character:FindFirstChild("HumanoidRootPart")
+    local enemyRoot = target.Character:FindFirstChild("HumanoidRootPart")
+    if not myRoot or not enemyRoot then return end
+
+    orbiting = true
+    toggleBtn.Text = "Stop Orbit"
+    toggleBtn.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
+
+    local initialTargetPos = enemyRoot.Position + Vector3.new(radius, baseHeight, 0)
+    local distance = (myRoot.Position - initialTargetPos).Magnitude
+    local duration = distance / TWEEN_SPEED_STUDS_PER_SEC
+
+    isTweening = true
+    startNoclip()
+
+    local tweenInfo = TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out)
+    currentTween = TweenService:Create(myRoot, tweenInfo, { CFrame = CFrame.new(initialTargetPos, enemyRoot.Position) })
+    currentTween:Play()
+
+    currentTween.Completed:Connect(function(playbackState)
+        if playbackState == Enum.PlaybackState.Completed and orbiting then
+            isTweening = false
+            currentTween = nil
+            
+            stopNoclip()
+
+            local angle = 0
+            local waveTime = 0
+            local lastPosition = myRoot.Position
+
+            orbitConn = RunService.PreRender:Connect(function(dt)
+                if not orbiting or not target or not target.Character then
+                    stopOrbit()
+                    return 
+                end
+
+                local enemyChar = target.Character
+                local myChar = me.Character
+
+                if enemyChar and myChar then
+                    local eRoot = enemyChar:FindFirstChild("HumanoidRootPart")
+                    local mRoot = myChar:FindFirstChild("HumanoidRootPart")
+
+                    if eRoot and mRoot then
+                        angle = angle + (dt * speed)
+                        waveTime = waveTime + (dt * 3.5)
+
+                        local currentTargetPos = eRoot.Position
+                        local dynamicHeight = baseHeight + (math.sin(waveTime) * 1.8)
+
+                        local desiredPos = currentTargetPos + Vector3.new(
+                            math.cos(angle) * radius,
+                            dynamicHeight,
+                            math.sin(angle) * radius
+                        )
+
+                        local calculatedVelocity = (desiredPos - lastPosition) / math.max(dt, 0.001)
+                        lastPosition = desiredPos
+
+                        mRoot.CFrame = CFrame.new(desiredPos, currentTargetPos)
+                        mRoot.AssemblyLinearVelocity = calculatedVelocity
+                    end
+                end
+            end)
+        end
+    end)
+end
+
+local function toggleOrbit()
+    if orbiting or isTweening then
+        stopOrbit()
+    else
+        startOrbit()
+    end
+end
+
+me.CharacterAdded:Connect(function()
+    stopOrbit()
+    stopFly()
+    stopSpectate()
+    stopYusuf()
+    clearESP()
+end)
+
+local function updatePlayerList()
+    local filterText = string.lower(searchBox.Text)
+
+    for _, child in pairs(scrollList:GetChildren()) do
+        if child:IsA("TextButton") then
+            child:Destroy()
+        end
+    end
+
+    local visibleCount = 0
+    for _, player in pairs(Players:GetPlayers()) do
+        if player ~= me then
+            local playerNameLower = string.lower(player.Name)
+
+            if filterText == "" or string.find(playerNameLower, filterText, 1, true) then
+                visibleCount = visibleCount + 1
+                local pBtn = Instance.new("TextButton")
+                pBtn.Size = UDim2.new(1, -6, 0, 28)
+                pBtn.BackgroundColor3 = Color3.fromRGB(45, 45, 45)
+                pBtn.Text = player.Name
+                pBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+                pBtn.TextSize = 13
+                pBtn.Font = Enum.Font.SourceSans
+                pBtn.Parent = scrollList
+
+                pBtn.MouseButton1Click:Connect(function()
+                    target = player
+                    selectedLabel.Text = "Selected: " .. player.Name
+                    updateESP()
+                    
+                    if spectating then
+                        startSpectate()
+                    end
+                end)
+            end
+        end
+    end
+
+    scrollList.CanvasSize = UDim2.new(0, 0, 0, visibleCount * 32)
+end
+
+searchBox:GetPropertyChangedSignal("Text"):Connect(updatePlayerList)
+
+Players.PlayerAdded:Connect(updatePlayerList)
+Players.PlayerRemoving:Connect(function(plr)
+    if plr == target then
+        stopOrbit()
+        stopSpectate()
+        target = nil
+        selectedLabel.Text = "Selected: None"
+        clearESP()
+    end
+    updatePlayerList()
+end)
+updatePlayerList()
+
+toggleBtn.MouseButton1Click:Connect(toggleOrbit)
+flyBtn.MouseButton1Click:Connect(toggleFly)
+yusufBtn.MouseButton1Click:Connect(toggleYusuf)
+spectateBtn.MouseButton1Click:Connect(toggleSpectate)
+
+speedUp.MouseButton1Click:Connect(function()
+    speed = math.min(20, speed + 2)
+    speedLabel.Text = "Orbit Spd: " .. speed
+end)
+
+speedDown.MouseButton1Click:Connect(function()
+    speed = math.max(2, speed - 2)
+    speedLabel.Text = "Orbit Spd: " .. speed
+end)
+
+flySpeedUp.MouseButton1Click:Connect(function()
+    flySpeed = math.min(300, flySpeed + 10)
+    flySpeedLabel.Text = "Fly Spd: " .. flySpeed
+end)
+
+flySpeedDown.MouseButton1Click:Connect(function()
+    flySpeed = math.max(10, flySpeed - 10)
+    flySpeedLabel.Text = "Fly Spd: " .. flySpeed
+end)
+
+UIS.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    if input.KeyCode == Enum.KeyCode.T then
+        toggleOrbit()
+
+    elseif input.KeyCode == Enum.KeyCode.Z then
+        toggleFly()
+
+    elseif input.KeyCode == Enum.KeyCode.Y then
+        toggleYusuf()
+
+    elseif input.KeyCode == Enum.KeyCode.V then
+        toggleSpectate()
+
+    elseif input.KeyCode == Enum.KeyCode.H then
+        stopOrbit()
+        stopFly()
+        stopSpectate()
+
+    elseif input.KeyCode == Enum.KeyCode.N then
+        speed = math.min(20, speed + 2)
+        speedLabel.Text = "Orbit Spd: " .. speed
+
+    elseif input.KeyCode == Enum.KeyCode.B then
+        speed = math.max(2, speed - 2)
+        speedLabel.Text = "Orbit Spd: " .. speed
+
+    elseif input.KeyCode == Enum.KeyCode.K then
+        flySpeed = math.min(300, flySpeed + 10)
+        flySpeedLabel.Text = "Fly Spd: " .. flySpeed
+
+    elseif input.KeyCode == Enum.KeyCode.J then
+        flySpeed = math.max(10, flySpeed - 10)
+        flySpeedLabel.Text = "Fly Spd: " .. flySpeed
+    end
+end)
+
+print("⚡ Added Forced Yusuf Mode (50 WalkSpeed) loop!")
